@@ -6,5 +6,105 @@ output: github_document
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
 ```
+
+### Problem 1
+
+__Creating a `city_state` variable and a binary variable indicating whether the homicide is solved. Omit Dallas, Phoenix, Kansas City, Tulsa, AL. Filter to `victim_race` = white or black. Make sure `victim_age` is numeric.__ 
+
+```{r}
+
+homicide = read_csv("./data/homicide-data.csv", na = c("", "NA", "Unknown")) |>
+  janitor::clean_names() |>
+  mutate(
+    city_state = str_c(city, "_", state),
+    victim_age = as.numeric(victim_age),
+    resolved   = as.numeric(disposition == "Closed by arrest")
+  ) |>
+  filter(
+    !(city_state %in% c("Dallas_TX", "Phoenix_AZ", "Kansas City_MO", "Tulsa_AL")),
+    victim_race %in% c("White", "Black")
+  )
+  
+
+```
+
+__`glm` for Baltimore, MD for logistic regression__
+
+* __resolved vs unresolved as outcome__
+* __victim age, sex, and race as predictors__
+
+```{r}
+
+baltimore_df = 
+  homicide |>
+  filter(city_state == "Baltimore_MD") |>
+  select(resolved, victim_age, victim_sex, victim_race)
+
+fit_logistic = 
+  baltimore_df |>
+  glm(
+    resolved ~ victim_age + victim_sex + victim_race,
+    data = _,
+    family = binomial(link = "logit")
+      )
+
+baltimore_results =   
+  fit_logistic |> 
+  broom::tidy(conf.int = TRUE, exponentiate = TRUE) |>
+  select(term, OR = estimate, conf.low, conf.high, p.value)
+
+baltimore_results |>
+  knitr::kable(digits = 3)
+
+```
+Homicides where the victim is male have a `r (1 - (baltimore_results |> filter(term == "victim_sexMale") |> pull(OR) |> round(3)))*100`% lower odds of being resolved than female victims of the the same age and race. For odds ratio, the null hypothesis is $OR = 1$, which means that there is no association. The confidence interval does not include 1 so this finding is statistically significant.
+
+__`glm` for each of the cities in dataset__
+
+```{r}
+
+all_logistic = 
+  homicide |>
+  select(city_state, resolved, victim_age, victim_sex, victim_race) |>
+  nest(data = -city_state) |>
+  mutate(
+    model = purrr::map(
+      data, 
+      \(df) glm(
+        resolved ~ victim_age + victim_sex + victim_race, data = df, family = binomial(link = "logit")
+        )
+      ),
+    results = purrr::map(
+      model, 
+      \(mod) broom::tidy(mod, conf.int = TRUE, exponentiate = TRUE)
+      )
+  ) |>
+  select(city_state, results) |>
+  unnest(results) |>
+  filter(term == "victim_sexMale") |>
+  select(city_state, OR = estimate, conf.low, conf.high, p.value)
+
+all_logistic |> knitr::kable(digits = 3)
+
+```
+__Plot that shows the estimated ORs and CIs for each city__
+
+```{r, fig.height = 10}
+all_logistic |>
+  mutate(
+    city_state = fct_reorder(city_state, OR)
+  ) |>
+  ggplot(aes(x = OR, y = city_state)) + 
+  geom_vline(xintercept = 1, linetype = "dashed") + 
+  geom_point() +
+  geom_errorbar(aes(xmin = conf.low, xmax = conf.high), width = 0.3) + 
+  labs(
+    title = "Adjusted ORs and CIs in each city",
+    x = "Adjusted OR",
+    y = "City (_state)"
+  )
+```
+Most cities' odd ratios lie under 1, meaning there is a general decrease in resolution for homicides with male victims as compared to female victims of the same age and race. New York, NY has the lowest adjusted odds ratio. From our model, male victim homicides in NYC have an estimated `r (1 - (all_logistic |> filter(city_state == "New York_NY") |> pull(OR) |> round(3))) * 100`% decreased odds in resolving with arrest compared to female victims, adjusted for age and race. Albuquerque had the highest odds ratio value, where male victim homicides had an estimated `r ((all_logistic |> filter(city_state == "Albuquerque_NM") |> pull(OR) |> round(3)) - 1) * 100`% increase in resolution, although the result is not significant. Based on confidence interval values, of `r all_logistic |> nrow()` cities included, `r all_logistic |> filter(conf.high < 1 | conf.low > 1) |> nrow()` cities had statistically significant estimates.
 
